@@ -702,6 +702,31 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
     safePlayVideoElement,
   ]);
 
+  const ytLatestRef = useRef({
+    playbackState,
+    canControl,
+    isScrubbing,
+    effectiveMovieVolume,
+    playbackRate,
+    currentTimeSec,
+    onPlay,
+    onPause,
+    onEnded,
+    onTimeUpdate,
+  });
+  ytLatestRef.current = {
+    playbackState,
+    canControl,
+    isScrubbing,
+    effectiveMovieVolume,
+    playbackRate,
+    currentTimeSec,
+    onPlay,
+    onPause,
+    onEnded,
+    onTimeUpdate,
+  };
+
   // Mount & sync YouTube IFrame Player
   useEffect(() => {
     if (!isYouTube || !youtubeVideoId) return;
@@ -725,7 +750,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
           width: '100%',
           height: '100%',
           playerVars: {
-            autoplay: playbackState === 'playing' ? 1 : 0,
+            autoplay: ytLatestRef.current.playbackState === 'playing' ? 1 : 0,
             controls: 0,
             disablekb: 1,
             modestbranding: 1,
@@ -738,16 +763,17 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
             onReady: (event) => {
               if (cancelled) return;
               const yt = event.target;
+              const live = ytLatestRef.current;
               ytPlayerRef.current = yt;
               suppressYtEventsUntilRef.current = performance.now() + 500;
 
               try {
-                yt.setVolume(Math.round(effectiveMovieVolume * 100));
-                if (effectiveMovieVolume === 0) yt.mute();
+                yt.setVolume(Math.round(live.effectiveMovieVolume * 100));
+                if (live.effectiveMovieVolume === 0) yt.mute();
                 else yt.unMute();
-                if (playbackRate !== 1) yt.setPlaybackRate(playbackRate);
-                if (currentTimeSec > 0.5) yt.seekTo(currentTimeSec, true);
-                if (playbackState === 'playing') {
+                if (live.playbackRate !== 1) yt.setPlaybackRate(live.playbackRate);
+                if (live.currentTimeSec > 0.5) yt.seekTo(live.currentTimeSec, true);
+                if (live.playbackState === 'playing') {
                   yt.playVideo();
                   window.setTimeout(() => {
                     if (cancelled || !ytPlayerRef.current) return;
@@ -768,6 +794,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
               if (cancelled) return;
               const YTState = window.YT?.PlayerState;
               if (!YTState) return;
+              const live = ytLatestRef.current;
 
               if (event.data === YTState.BUFFERING) {
                 setIsBuffering(true);
@@ -780,7 +807,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
               }
 
               if (event.data === YTState.ENDED) {
-                onEnded?.();
+                live.onEnded?.();
                 return;
               }
 
@@ -788,15 +815,15 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
                 return;
               }
 
-              if (!canControl) return;
+              if (!live.canControl) return;
               const pos = event.target.getCurrentTime?.() ?? 0;
-              if (event.data === YTState.PLAYING && playbackState !== 'playing') {
-                onPlay?.(pos);
+              if (event.data === YTState.PLAYING && live.playbackState !== 'playing') {
+                live.onPlay?.(pos);
               } else if (
                 event.data === YTState.PAUSED &&
-                playbackState === 'playing'
+                live.playbackState === 'playing'
               ) {
-                onPause?.(pos);
+                live.onPause?.(pos);
               }
             },
             onError: () => {
@@ -814,17 +841,18 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
         pollTimer = window.setInterval(() => {
           const yt = ytPlayerRef.current;
           if (!yt) return;
+          const live = ytLatestRef.current;
           try {
             const cur = yt.getCurrentTime?.() ?? 0;
             const dur = yt.getDuration?.() ?? 0;
-            if (!isScrubbing && Number.isFinite(cur)) {
+            if (!live.isScrubbing && Number.isFinite(cur)) {
               setMediaCurrentTime(cur);
             }
             if (Number.isFinite(dur) && dur > 0) {
               setMediaDuration(dur);
             }
             if (yt.getPlayerState?.() === window.YT?.PlayerState?.PLAYING) {
-              onTimeUpdate?.(cur, dur);
+              live.onTimeUpdate?.(cur, dur);
             }
           } catch {
             // YT player not ready yet

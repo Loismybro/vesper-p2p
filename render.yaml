@@ -3,16 +3,20 @@ services:
     name: vesper-p2p
     runtime: node
     plan: free
-    buildCommand: npm run build
+    buildCommand: npm run build:render
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=384
       # Optional TURN relay configuration for restrictive / symmetric NATs:
       # - key: TURN_URL
       #   sync: false
       # - key: TURN_USERNAME
       #   sync: false
       # - key: TURN_CREDENTIAL
+      #   sync: false
+      # - key: ICE_SERVERS_JSON
       #   sync: false

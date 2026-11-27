@@ -126,12 +126,16 @@ function isBlockedIpv6(ip: string): boolean {
   if (value === 0n || value === 1n) return true; // :: and ::1
   if (value >> 121n === 0x7en) return true; // fc00::/7 (ULA)
   if (value >> 118n === 0x3fan) return true; // fe80::/10 (link-local)
+  if (value >> 118n === 0x3fbn) return true; // fec0::/10 (deprecated site-local)
   if (value >> 120n === 0xffn) return true; // ff00::/8 (multicast)
+  if (value >> 64n === 0x0100_0000_0000_0000n) return true; // 100::/64 (discard-only)
+  if (value >> 96n === 0x2001_0db8n) return true; // 2001:db8::/32 (documentation)
 
   const upper96 = value >> 32n;
   const embeddedIpv4 = Number(value & 0xffff_ffffn);
   if (
     upper96 === 0xffffn || // ::ffff:0:0/96 (IPv4-mapped IPv6)
+    upper96 === 0x0000_0000_0000_0000_ffff_0000n || // ::ffff:0:0:0/96 (IPv4-translated)
     upper96 === 0n || // ::/96 (IPv4-compatible IPv6)
     upper96 === 0x0064_ff9b_0000_0000_0000_0000n // 64:ff9b::/96 (NAT64)
   ) {
@@ -521,7 +525,7 @@ export async function streamProxyHandler(req: Request, res: Response): Promise<v
   let activeUpstreamRes: http.IncomingMessage | null = null;
 
   const handleClientClose = () => {
-    if (!res.writableEnded) {
+    if (!res.writableFinished) {
       abortController.abort();
       activeUpstreamReq?.destroy();
       activeUpstreamRes?.destroy();
@@ -530,12 +534,10 @@ export async function streamProxyHandler(req: Request, res: Response): Promise<v
   };
 
   const cleanupListeners = () => {
-    req.off('close', handleClientClose);
     res.off('close', handleClientClose);
     res.off('finish', cleanupListeners);
   };
 
-  req.on('close', handleClientClose);
   res.on('close', handleClientClose);
   res.on('finish', cleanupListeners);
 

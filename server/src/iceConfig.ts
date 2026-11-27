@@ -42,6 +42,38 @@ function getStaticTurnServers(): IceServerConfig[] {
   return [entry];
 }
 
+function getCustomJsonIceServers(): IceServerConfig[] | null {
+  const raw = process.env.ICE_SERVERS_JSON?.trim();
+  if (!raw) return null;
+
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === 'object' &&
+          Array.isArray((parsed as { iceServers?: unknown }).iceServers)
+        ? (parsed as { iceServers: unknown[] }).iceServers
+        : null;
+
+    if (!list) {
+      console.warn('[iceConfig] ICE_SERVERS_JSON must be a JSON array of RTCIceServer objects; ignoring.');
+      return null;
+    }
+
+    const valid = list.filter(isValidIceServer).map(normalizeIceEntry);
+    if (valid.length === 0) {
+      console.warn('[iceConfig] ICE_SERVERS_JSON contained no valid ICE servers; falling back to defaults.');
+      return null;
+    }
+
+    return valid;
+  } catch (error) {
+    console.warn('[iceConfig] Failed to parse ICE_SERVERS_JSON; falling back to defaults:', error);
+    return null;
+  }
+}
+
 function normalizeMeteredDomain(rawDomain: string): string {
   const cleaned = rawDomain
     .trim()
@@ -162,9 +194,15 @@ async function fetchMeteredIceServers(
 
 /**
  * Returns WebRTC ICE server configuration containing public Google & Cloudflare
- * STUN servers plus optional static TURN env vars or cached Metered TURN servers.
+ * STUN servers plus optional ICE_SERVERS_JSON, static TURN env vars, or cached
+ * Metered TURN servers.
  */
 export async function getIceServers(): Promise<IceServerConfig[]> {
+  const customJsonServers = getCustomJsonIceServers();
+  if (customJsonServers) {
+    return mergeIceServers(DEFAULT_STUN_SERVERS, customJsonServers);
+  }
+
   const staticTurnServers = getStaticTurnServers();
   const meteredDomain = process.env.METERED_DOMAIN?.trim();
   const meteredSecret = process.env.METERED_SECRET_KEY?.trim();

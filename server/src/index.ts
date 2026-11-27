@@ -14,7 +14,14 @@ const clientDistDir = path.resolve(__dirname, '../../client/dist');
 const clientIndexHtml = path.join(clientDistDir, 'index.html');
 
 const app = express();
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  next();
+});
 
 app.use(
   cors({
@@ -52,7 +59,17 @@ app.head('/api/proxy-stream', streamProxyHandler);
 app.options('/api/proxy-stream', streamProxyHandler);
 
 if (fs.existsSync(clientDistDir)) {
-  app.use(express.static(clientDistDir));
+  app.use(
+    express.static(clientDistDir, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    }),
+  );
 }
 
 app.get('/{*splat}', (req, res) => {
@@ -62,6 +79,7 @@ app.get('/{*splat}', (req, res) => {
   }
 
   if (fs.existsSync(clientIndexHtml)) {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(clientIndexHtml);
     return;
   }

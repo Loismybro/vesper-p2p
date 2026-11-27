@@ -703,10 +703,22 @@ export class WebRTCManager {
     if (ctx.ignoreOffer) return;
 
     try {
-      await pc.setRemoteDescription({
-        type: sdp.type,
-        sdp: sdp.sdp,
-      });
+      try {
+        await pc.setRemoteDescription({
+          type: sdp.type,
+          sdp: sdp.sdp,
+        });
+      } catch (err) {
+        if (offerCollision && pc.signalingState !== 'stable') {
+          await pc.setLocalDescription({ type: 'rollback' });
+          await pc.setRemoteDescription({
+            type: sdp.type,
+            sdp: sdp.sdp,
+          });
+        } else {
+          throw err;
+        }
+      }
       await this.flushPendingIce(ctx);
 
       try {
@@ -1255,7 +1267,7 @@ export class WebRTCManager {
     const arrayBuffer = await fileOrBlob.arrayBuffer();
     const fullBytes = new Uint8Array(arrayBuffer);
 
-    this.broadcast(DATA_CHANNEL_LABELS.CONTROL, {
+    const initEvent: WireDataChannelMessage = {
       type: 'transfer:init',
       transferId: options.transferId,
       purpose: options.purpose,
@@ -1265,7 +1277,10 @@ export class WebRTCManager {
       totalChunks,
       chunkSize: CHUNK_SIZE_BYTES,
       messageId: options.messageId,
-    });
+    };
+    for (const target of targets) {
+      this.sendToPeer(target.info.peerId, DATA_CHANNEL_LABELS.CONTROL, initEvent);
+    }
 
     for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
       const byteOffset = chunkIndex * CHUNK_SIZE_BYTES;

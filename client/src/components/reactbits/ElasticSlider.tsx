@@ -10,8 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode
 } from 'react';
-import { HugeiconsIcon } from '@hugeicons/react';
-import { VolumeHighIcon, VolumeLowIcon } from '@hugeicons/core-free-icons';
+import { Volume1, Volume2 } from 'lucide-react';
 
 export interface ElasticSliderProps {
   value?: number;
@@ -157,8 +156,8 @@ function ElasticSlider({
   onChange,
   onChangeEnd,
   orientation = 'horizontal',
-  leftIcon = <HugeiconsIcon icon={VolumeLowIcon} size={20} strokeWidth={1.75} />,
-  rightIcon = <HugeiconsIcon icon={VolumeHighIcon} size={20} strokeWidth={1.75} />,
+  leftIcon = <Volume1 size={20} strokeWidth={1.75} />,
+  rightIcon = <Volume2 size={20} strokeWidth={1.75} />,
   iconPlacement = 'outside',
   valuePosition = 'top',
   formatValue,

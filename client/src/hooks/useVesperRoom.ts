@@ -238,6 +238,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
   const pendingRoomActionRef = useRef<{
     resolve: (code: string) => void;
     reject: (err: Error) => void;
+    timerId: number;
   } | null>(null);
 
   const signalingRef = useRef<SignalingClient | null>(null);
@@ -1105,6 +1106,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
         webrtc.syncPeers(filteredPeers);
 
         if (pendingRoomActionRef.current) {
+          window.clearTimeout(pendingRoomActionRef.current.timerId);
           pendingRoomActionRef.current.resolve(welcome.roomCode);
           pendingRoomActionRef.current = null;
         }
@@ -1189,10 +1191,21 @@ export function useVesperRoom(): UseVesperRoomReturn {
           variant: 'info',
         });
       }),
+      signaling.onClose(() => {
+        if (pendingRoomActionRef.current) {
+          window.clearTimeout(pendingRoomActionRef.current.timerId);
+          pendingRoomActionRef.current.reject(
+            new Error('Connection closed while joining room. Please try again.'),
+          );
+          pendingRoomActionRef.current = null;
+          desiredRoomRef.current = null;
+        }
+      }),
       signaling.onMessage('room:error', (ev) => {
         const errMsg = ev.message || ev.code;
         setLastError(errMsg);
         if (pendingRoomActionRef.current) {
+          window.clearTimeout(pendingRoomActionRef.current.timerId);
           pendingRoomActionRef.current.reject(new Error(errMsg));
           pendingRoomActionRef.current = null;
           desiredRoomRef.current = null;
@@ -1301,7 +1314,11 @@ export function useVesperRoom(): UseVesperRoomReturn {
       theater.source?.type === 'hls' ||
       theater.source?.type === 'url';
 
-    if (isController && (!theater.hostOnlyControl || hostPeerIdRef.current === profileRef.current.peerId)) {
+    const isHeartbeatAuthority =
+      theater.isHostStreaming ||
+      hostPeerIdRef.current === profileRef.current.peerId;
+
+    if (isController && isHeartbeatAuthority) {
       heartbeat = window.setInterval(() => {
         const cur = theaterRef.current;
         if (!cur.active || cur.playbackState !== 'playing') return;
@@ -1385,7 +1402,18 @@ export function useVesperRoom(): UseVesperRoomReturn {
       };
 
       return new Promise<RoomCode>((resolve, reject) => {
-        pendingRoomActionRef.current = { resolve, reject };
+        if (pendingRoomActionRef.current) {
+          window.clearTimeout(pendingRoomActionRef.current.timerId);
+          pendingRoomActionRef.current.reject(new Error('Superseded by new room request.'));
+        }
+        const timerId = window.setTimeout(() => {
+          if (pendingRoomActionRef.current?.timerId === timerId) {
+            pendingRoomActionRef.current = null;
+            desiredRoomRef.current = null;
+            reject(new Error('Timed out waiting for signaling server. Please retry.'));
+          }
+        }, 20_000);
+        pendingRoomActionRef.current = { resolve, reject, timerId };
         const sent = signaling.sendSignal({
           type: 'room:create',
           displayName: curProfile.displayName,
@@ -1394,7 +1422,9 @@ export function useVesperRoom(): UseVesperRoomReturn {
           deviceHint: detectDeviceHint(),
         });
         if (!sent) {
+          window.clearTimeout(timerId);
           pendingRoomActionRef.current = null;
+          desiredRoomRef.current = null;
           reject(new Error('Unable to reach signaling server.'));
         }
       });
@@ -1407,7 +1437,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
       setLastError(null);
       const normalized = normalizeRoomCode(rawCode);
       if (normalized.length < 4 || normalized.length > 12) {
-        const msg = `Please enter a valid ${ROOM_CODE_LENGTH}-digit room code.`;
+        const msg = `Please enter a valid ${ROOM_CODE_LENGTH}-character room code.`;
         setLastError(msg);
         throw new Error(msg);
       }
@@ -1421,7 +1451,18 @@ export function useVesperRoom(): UseVesperRoomReturn {
       };
 
       await new Promise<RoomCode>((resolve, reject) => {
-        pendingRoomActionRef.current = { resolve, reject };
+        if (pendingRoomActionRef.current) {
+          window.clearTimeout(pendingRoomActionRef.current.timerId);
+          pendingRoomActionRef.current.reject(new Error('Superseded by new room request.'));
+        }
+        const timerId = window.setTimeout(() => {
+          if (pendingRoomActionRef.current?.timerId === timerId) {
+            pendingRoomActionRef.current = null;
+            desiredRoomRef.current = null;
+            reject(new Error('Timed out waiting for signaling server. Please retry.'));
+          }
+        }, 20_000);
+        pendingRoomActionRef.current = { resolve, reject, timerId };
         const sent = signaling.sendSignal({
           type: 'room:join',
           roomCode: normalized,
@@ -1430,7 +1471,9 @@ export function useVesperRoom(): UseVesperRoomReturn {
           deviceHint: detectDeviceHint(),
         });
         if (!sent) {
+          window.clearTimeout(timerId);
           pendingRoomActionRef.current = null;
+          desiredRoomRef.current = null;
           reject(new Error('Unable to reach signaling server.'));
         }
       });
@@ -1571,6 +1614,12 @@ export function useVesperRoom(): UseVesperRoomReturn {
         }
       } catch {
         if (cancelled) return;
+        try {
+          window.sessionStorage?.removeItem(ACTIVE_ROOM_SESSION_KEY);
+        } catch {
+          // Ignore storage restrictions
+        }
+        syncRoomQueryParam(null);
       }
     };
 
@@ -2750,7 +2799,10 @@ export function useVesperRoom(): UseVesperRoomReturn {
       toastTimers.clear();
       for (const id of typingTimers.values()) window.clearTimeout(id);
       typingTimers.clear();
-      pendingRoomActionRef.current = null;
+      if (pendingRoomActionRef.current) {
+        window.clearTimeout(pendingRoomActionRef.current.timerId);
+        pendingRoomActionRef.current = null;
+      }
 
       webrtc.destroy();
       signaling.disconnect();

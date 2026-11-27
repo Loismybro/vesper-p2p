@@ -61,10 +61,10 @@ This repository includes a [`render.yaml`](./render.yaml) Render Blueprint confi
 2. Open [Render Dashboard → Blueprints](https://dashboard.render.com/blueprints) and click **New Blueprint Instance** (or visit `https://render.com/deploy?repo=https://github.com/Loismybro/vesper-p2p`).
 3. Select the `vesper-p2p` repository and click **Apply**.
 4. Render automatically runs:
-   - **Build Command**: `npm run build`
+   - **Build Command**: `npm run build:render`
    - **Start Command**: `npm start`
    - **Health Check Path**: `/api/health`
-   - **Env**: `NODE_ENV=production`
+   - **Env**: `NODE_ENV=production`, `NODE_OPTIONS=--max-old-space-size=384`
 
 > **Note on Render Free Tier**: Free web services spin down after 15 minutes of inactivity and take ~30–50 seconds to wake on the first request. Once WebRTC peers connect, direct P2P data and media continue flowing even while signaling is idle.
 

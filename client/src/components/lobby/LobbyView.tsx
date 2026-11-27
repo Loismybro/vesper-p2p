@@ -151,8 +151,10 @@ export function LobbyView({
     setLocalError(null);
     onClearError?.();
     if (!ensureNickname() || isBusy) return;
-    const codeToJoin = (explicitCode ?? joinCode).replace(/\D/g, '').slice(0, 6);
-    if (codeToJoin.length !== 6) {
+    const codeToJoin = explicitCode
+      ? explicitCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12)
+      : joinCode.replace(/\D/g, '').slice(0, 6);
+    if (explicitCode ? codeToJoin.length < 4 : codeToJoin.length !== 6) {
       setLocalError('Enter a full 6-digit room code to join.');
       return;
     }
