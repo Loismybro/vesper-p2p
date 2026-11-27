@@ -1,6 +1,7 @@
 'use client';
 
 import { forwardRef, useEffect, useImperativeHandle, useRef, type CSSProperties, type ReactNode } from 'react';
+import { twMerge } from 'tailwind-merge';
 
 export type ClickSparkShape = 'line' | 'streak' | 'dot' | 'star';
 
@@ -466,7 +467,7 @@ const ClickSpark = forwardRef<ClickSparkHandle, ClickSparkProps>(
     );
 
     return (
-      <div ref={rootRef} className={`relative isolate h-full w-full ${className}`.trim()} style={style}>
+      <div ref={rootRef} className={twMerge('relative isolate h-full w-full', className)} style={style}>
         {children}
         <span
           ref={layerRef}

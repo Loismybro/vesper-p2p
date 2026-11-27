@@ -1226,6 +1226,7 @@ export function ChatPanel({
                   mediaUrls[msg.id] ?? (tid ? mediaUrls[tid] : undefined) ?? null
                 }
                 transferProgress={tid ? transferById[tid] ?? null : null}
+                waitingForPeer={peers.length === 0}
                 searchQuery={searchQuery}
                 isHighlighted={highlightedId === msg.id}
                 activeVoiceMessageId={activeVoiceMessageId}
@@ -1465,6 +1466,7 @@ export function ChatPanel({
 
           {/* Send Button */}
           <ClickSpark
+            className="inline-flex h-auto w-auto shrink-0"
             sparkColor={['#8b5cf6', '#22d3ee', '#f4f5fb']}
             sparkCount={10}
             sparkRadius={22}

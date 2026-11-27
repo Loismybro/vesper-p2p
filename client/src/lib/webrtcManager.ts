@@ -398,6 +398,14 @@ export class WebRTCManager {
     return ctx.channels.get(DATA_CHANNEL_LABELS.CHAT)?.readyState === 'open';
   }
 
+  public isPeerReadyForMessaging(peerId: PeerId): boolean {
+    const ctx = this.peers.get(peerId);
+    if (!ctx) return false;
+    const chatOpen =
+      ctx.channels.get(DATA_CHANNEL_LABELS.CHAT)?.readyState === 'open';
+    return chatOpen || ctx.wsFallbackActive;
+  }
+
   private createPeerContext(info: PeerInfo): PeerContext {
     const pc = new RTCPeerConnection({
       iceServers: this.iceServers.length > 0 ? this.iceServers : DEFAULT_ICE_SERVERS,
@@ -540,7 +548,9 @@ export class WebRTCManager {
       const state = pc.connectionState;
       if (state === 'connected') {
         ctx.connectionState = 'connected';
-        ctx.wsFallbackActive = false;
+        if (ctx.channels.get(DATA_CHANNEL_LABELS.CHAT)?.readyState === 'open') {
+          ctx.wsFallbackActive = false;
+        }
       } else if (state === 'connecting' || state === 'new') {
         ctx.connectionState = ctx.wsFallbackActive ? 'connected' : 'connecting';
       } else if (state === 'disconnected') {

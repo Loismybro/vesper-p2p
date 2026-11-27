@@ -484,7 +484,9 @@ const VoicePill: React.FC<VoicePillProps> = ({
           '--vp-time-size': `${timeSize}px`,
           '--vp-open': `${openDuration}ms`,
           '--vp-press': pressScale,
-          '--vp-hit': `${hit}px`
+          '--vp-hit': `${hit}px`,
+          '--vp-slide': '0px',
+          '--vp-cancel': '0'
         } as CSSProperties
       }
     >
@@ -501,7 +503,7 @@ const VoicePill: React.FC<VoicePillProps> = ({
       ) : null}
       {slideToCancel ? (
         <span
-          className="pointer-events-none absolute inset-y-0 right-full inline-flex items-center justify-center gap-[3px] leading-none font-medium [width:var(--vp-extra)] [color:var(--vp-accent)] [font-size:var(--vp-time-size)] [opacity:var(--vp-cancel)]"
+          className="invisible pointer-events-none absolute inset-y-0 right-full inline-flex items-center justify-center gap-[3px] leading-none font-medium opacity-0 [width:var(--vp-extra)] [color:var(--vp-accent)] [font-size:var(--vp-time-size)] group-data-[sliding]:visible group-data-[sliding]:[opacity:var(--vp-cancel,0)]"
           aria-hidden="true"
         >
           <ArrowLeft size={12} strokeWidth={2.2} />

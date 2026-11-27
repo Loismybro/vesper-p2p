@@ -42,6 +42,7 @@ export interface MessageBubbleProps {
   showTimestamp?: boolean;
   mediaUrl?: string | null;
   transferProgress?: BubbleTransferProgress | null;
+  waitingForPeer?: boolean;
   searchQuery?: string;
   isHighlighted?: boolean;
   activeVoiceMessageId?: string | null;
@@ -486,6 +487,7 @@ export function MessageBubble({
   showTimestamp = true,
   mediaUrl,
   transferProgress,
+  waitingForPeer = false,
   searchQuery = '',
   isHighlighted = false,
   activeVoiceMessageId,
@@ -558,7 +560,15 @@ export function MessageBubble({
     if (!isSelf) return null;
     switch (message.status) {
       case 'sending':
-        return (
+        return waitingForPeer ? (
+          <span
+            className="inline-flex items-center gap-1 text-slate-400"
+            title="Saved locally — will send automatically when a friend joins"
+          >
+            <Clock className="h-3 w-3" />
+            <span>Waiting for friend</span>
+          </span>
+        ) : (
           <span className="inline-flex items-center gap-1 text-slate-400">
             <Clock className="h-3 w-3 animate-pulse" />
             <span>Sending…</span>

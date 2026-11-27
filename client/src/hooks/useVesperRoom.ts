@@ -391,17 +391,25 @@ export function useVesperRoom(): UseVesperRoomReturn {
     async (activeRoom: string) => {
       if (!webrtc.hasConnectedPeer()) return;
       const queued = await getOutbox(activeRoom);
-      if (queued.length === 0) return;
+      const flushedMsgIds = new Set<string>();
 
       for (const item of queued) {
-        const sent = webrtc.broadcast(DATA_CHANNEL_LABELS.CHAT, item.event);
+        const eventToSend: ChatEvent =
+          item.event.type === 'chat-message' && item.event.message.status === 'sending'
+            ? {
+                ...item.event,
+                message: { ...item.event.message, status: 'sent' },
+              }
+            : item.event;
+        const sent = webrtc.broadcast(DATA_CHANNEL_LABELS.CHAT, eventToSend);
         if (!sent) break;
 
-        if (item.event.type === 'chat-message') {
+        if (eventToSend.type === 'chat-message') {
           const sentMsg: ChatMessage = {
-            ...item.event.message,
+            ...eventToSend.message,
             status: 'sent',
           };
+          flushedMsgIds.add(sentMsg.id);
           if (profileRef.current.saveHistoryLocally) {
             await saveMessage(sentMsg);
           }
@@ -438,6 +446,58 @@ export function useVesperRoom(): UseVesperRoomReturn {
         }
 
         await clearOutboxItem(item.id);
+      }
+
+      // Also flush any in-memory self-authored messages still marked 'sending'
+      // (e.g. when local history persistence is disabled or outbox was skipped)
+      const selfId = profileRef.current.peerId;
+      const pendingInMemory = messagesRef.current.filter(
+        (m) =>
+          m.roomId === activeRoom &&
+          m.senderId === selfId &&
+          m.status === 'sending' &&
+          !flushedMsgIds.has(m.id),
+      );
+      for (const pending of pendingInMemory) {
+        const sentMsg: ChatMessage = { ...pending, status: 'sent' };
+        const sent = webrtc.broadcast(DATA_CHANNEL_LABELS.CHAT, {
+          type: 'chat-message',
+          message: sentMsg,
+        });
+        if (!sent) break;
+
+        if (profileRef.current.saveHistoryLocally) {
+          await saveMessage(sentMsg);
+        }
+        setMessages((prev) =>
+          sortChatMessages(
+            prev.map((m) =>
+              m.id === sentMsg.id && m.status === 'sending' ? sentMsg : m,
+            ),
+          ),
+        );
+
+        const transferId = sentMsg.media?.transferId;
+        if (transferId && sentMsg.media) {
+          const blob = await getMediaBlob(transferId);
+          if (blob) {
+            const purpose: TransferPurpose =
+              sentMsg.kind === 'voice'
+                ? 'voice-note'
+                : sentMsg.kind === 'image'
+                  ? 'chat-image'
+                  : 'chat-file';
+            webrtc
+              .sendFile(blob, {
+                transferId,
+                purpose,
+                fileName: sentMsg.media.name,
+                mimeType: sentMsg.media.mimeType,
+                messageId: sentMsg.id,
+              })
+              .catch(() => {});
+          }
+        }
       }
     },
     [webrtc],
@@ -706,19 +766,45 @@ export function useVesperRoom(): UseVesperRoomReturn {
               getMessageSyncLamport(m) > msg.knownLatestLamport,
           );
 
-          for (let i = 0; i < diff.length; i += 40) {
-            const slice = diff.slice(i, i + 40);
+          const promotedIds = new Set<string>();
+          const normalizedDiff = diff.map((m) => {
+            if (m.senderId === selfId && m.status === 'sending') {
+              promotedIds.add(m.id);
+              return { ...m, status: 'sent' as const };
+            }
+            return m;
+          });
+
+          let sentAllBatches = true;
+          for (let i = 0; i < normalizedDiff.length; i += 40) {
+            const slice = normalizedDiff.slice(i, i + 40);
             const batch: ChatSyncBatchEvent = {
               type: 'chat-sync-batch',
               roomId: activeRoom,
               peerId: selfId,
               messages: slice,
             };
-            webrtc.sendToPeer(fromPeerId, DATA_CHANNEL_LABELS.CHAT, batch);
+            const ok = webrtc.sendToPeer(fromPeerId, DATA_CHANNEL_LABELS.CHAT, batch);
+            if (!ok) sentAllBatches = false;
+          }
+
+          if (sentAllBatches && promotedIds.size > 0) {
+            if (profileRef.current.saveHistoryLocally) {
+              await saveMessagesBatch(
+                normalizedDiff.filter((m) => promotedIds.has(m.id)),
+              );
+            }
+            setMessages((prev) =>
+              prev.map((m) =>
+                promotedIds.has(m.id) && m.status === 'sending'
+                  ? { ...m, status: 'sent' }
+                  : m,
+              ),
+            );
           }
 
           // Re-send missing media blobs for newly synced messages
-          for (const m of diff) {
+          for (const m of normalizedDiff) {
             const transferId = m.media?.transferId;
             if (!transferId || !m.media || m.deletedAt) continue;
             if (!knownSet.has(m.id)) {
@@ -953,7 +1039,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
 
         const connectedIds = new Set<string>();
         for (const p of nextPeers) {
-          if (p.dataChannelOpen || p.connectionState === 'connected') {
+          if (webrtc.isPeerReadyForMessaging(p.peerId)) {
             connectedIds.add(p.peerId);
             if (!syncedPeersRef.current.has(p.peerId)) {
               syncedPeersRef.current.add(p.peerId);
@@ -1658,8 +1744,29 @@ export function useVesperRoom(): UseVesperRoomReturn {
       const nextList = sortChatMessages([...messagesRef.current, persisted]);
       setMessages(nextList);
 
-      await dispatchChatEvent({ type: 'chat-message', message: persisted }, activeRoom);
-      await updateRoomSummaryFromMessages(activeRoom, nextList, 0);
+      const dispatched = await dispatchChatEvent(
+        { type: 'chat-message', message: { ...persisted, status: 'sent' } },
+        activeRoom,
+      );
+      let finalList = nextList;
+      if (dispatched && persisted.status !== 'sent') {
+        const sentMsg: ChatMessage = { ...persisted, status: 'sent' };
+        if (curProfile.saveHistoryLocally) await saveMessage(sentMsg);
+        finalList = nextList.map((m) => (m.id === sentMsg.id ? sentMsg : m));
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === sentMsg.id && m.status === 'sending' ? sentMsg : m,
+          ),
+        );
+      } else if (!dispatched && persisted.status === 'sent') {
+        const queuedMsg: ChatMessage = { ...persisted, status: 'sending' };
+        if (curProfile.saveHistoryLocally) await saveMessage(queuedMsg);
+        finalList = nextList.map((m) => (m.id === queuedMsg.id ? queuedMsg : m));
+        setMessages((prev) =>
+          prev.map((m) => (m.id === queuedMsg.id ? queuedMsg : m)),
+        );
+      }
+      await updateRoomSummaryFromMessages(activeRoom, finalList, 0);
     },
     [dispatchChatEvent, nextLamport, updateRoomSummaryFromMessages, webrtc],
   );
@@ -1707,19 +1814,42 @@ export function useVesperRoom(): UseVesperRoomReturn {
       const nextList = sortChatMessages([...messagesRef.current, persisted]);
       setMessages(nextList);
 
-      await dispatchChatEvent({ type: 'chat-message', message: persisted }, activeRoom);
-
-      if (connected) {
-        await webrtc.sendFile(recording.blob, {
-          transferId,
-          purpose: 'voice-note',
-          fileName,
-          mimeType: recording.mimeType,
-          messageId: persisted.id,
-        });
+      const dispatched = await dispatchChatEvent(
+        { type: 'chat-message', message: { ...persisted, status: 'sent' } },
+        activeRoom,
+      );
+      let finalList = nextList;
+      if (dispatched && persisted.status !== 'sent') {
+        const sentMsg: ChatMessage = { ...persisted, status: 'sent' };
+        if (curProfile.saveHistoryLocally) await saveMessage(sentMsg);
+        finalList = nextList.map((m) => (m.id === sentMsg.id ? sentMsg : m));
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === sentMsg.id && m.status === 'sending' ? sentMsg : m,
+          ),
+        );
+      } else if (!dispatched && persisted.status === 'sent') {
+        const queuedMsg: ChatMessage = { ...persisted, status: 'sending' };
+        if (curProfile.saveHistoryLocally) await saveMessage(queuedMsg);
+        finalList = nextList.map((m) => (m.id === queuedMsg.id ? queuedMsg : m));
+        setMessages((prev) =>
+          prev.map((m) => (m.id === queuedMsg.id ? queuedMsg : m)),
+        );
       }
 
-      await updateRoomSummaryFromMessages(activeRoom, nextList, 0);
+      if (dispatched) {
+        await webrtc
+          .sendFile(recording.blob, {
+            transferId,
+            purpose: 'voice-note',
+            fileName,
+            mimeType: recording.mimeType,
+            messageId: persisted.id,
+          })
+          .catch(() => {});
+      }
+
+      await updateRoomSummaryFromMessages(activeRoom, finalList, 0);
     },
     [dispatchChatEvent, nextLamport, updateRoomSummaryFromMessages, webrtc],
   );
@@ -1761,19 +1891,42 @@ export function useVesperRoom(): UseVesperRoomReturn {
       const nextList = sortChatMessages([...messagesRef.current, persisted]);
       setMessages(nextList);
 
-      await dispatchChatEvent({ type: 'chat-message', message: persisted }, activeRoom);
-
-      if (connected) {
-        await webrtc.sendFile(file, {
-          transferId,
-          purpose,
-          fileName: file.name,
-          mimeType: file.type || 'application/octet-stream',
-          messageId: persisted.id,
-        });
+      const dispatched = await dispatchChatEvent(
+        { type: 'chat-message', message: { ...persisted, status: 'sent' } },
+        activeRoom,
+      );
+      let finalList = nextList;
+      if (dispatched && persisted.status !== 'sent') {
+        const sentMsg: ChatMessage = { ...persisted, status: 'sent' };
+        if (curProfile.saveHistoryLocally) await saveMessage(sentMsg);
+        finalList = nextList.map((m) => (m.id === sentMsg.id ? sentMsg : m));
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === sentMsg.id && m.status === 'sending' ? sentMsg : m,
+          ),
+        );
+      } else if (!dispatched && persisted.status === 'sent') {
+        const queuedMsg: ChatMessage = { ...persisted, status: 'sending' };
+        if (curProfile.saveHistoryLocally) await saveMessage(queuedMsg);
+        finalList = nextList.map((m) => (m.id === queuedMsg.id ? queuedMsg : m));
+        setMessages((prev) =>
+          prev.map((m) => (m.id === queuedMsg.id ? queuedMsg : m)),
+        );
       }
 
-      await updateRoomSummaryFromMessages(activeRoom, nextList, 0);
+      if (dispatched) {
+        await webrtc
+          .sendFile(file, {
+            transferId,
+            purpose,
+            fileName: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            messageId: persisted.id,
+          })
+          .catch(() => {});
+      }
+
+      await updateRoomSummaryFromMessages(activeRoom, finalList, 0);
     },
     [dispatchChatEvent, nextLamport, updateRoomSummaryFromMessages, webrtc],
   );
