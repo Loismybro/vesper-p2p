@@ -2,7 +2,7 @@
   "name": "vesper-p2p",
   "version": "1.0.0",
   "private": true,
-  "description": "Vesper — Encrypted P2P Chat, Voice/Video & Watch Party",
+  "description": "Vesper — Zero-Login P2P Texting, Voice & Watch Party",
   "scripts": {
     "dev": "concurrently -k -n server,client -c cyan,magenta \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
     "build": "cd client && npm install && npm run build && cd ../server && npm install && npm run build",
