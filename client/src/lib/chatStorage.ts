@@ -25,6 +25,7 @@ const STORE_OUTBOX = 'outbox';
 const STORE_MEDIA_BLOBS = 'mediaBlobs';
 
 const PROFILE_STORAGE_KEY = 'vesper:local-profile';
+const SYNC_CLOCK_STORAGE_PREFIX = 'vesper:sync-clocks:';
 
 const AVATAR_PALETTE = [
   '#8b5cf6',
@@ -60,6 +61,94 @@ let memProfileFallback: LocalProfile | null = null;
 
 // Tracks local reaction removals so stale snapshots cannot resurrect removed reactions
 const removedReactionClocks = new Map<string, number>();
+
+// Tracks latest mutation Lamport per messageId without mutating ChatMessage.lamport (creation order)
+const roomSyncClocks = new Map<string, Map<string, number>>();
+
+function getRoomSyncClockMap(roomId: string): Map<string, number> {
+  let map = roomSyncClocks.get(roomId);
+  if (map) return map;
+
+  map = new Map<string, number>();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(`${SYNC_CLOCK_STORAGE_PREFIX}${roomId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, number>;
+        if (parsed && typeof parsed === 'object') {
+          for (const [msgId, clock] of Object.entries(parsed)) {
+            if (typeof clock === 'number' && Number.isFinite(clock)) {
+              map.set(msgId, clock);
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore private browsing errors
+  }
+  roomSyncClocks.set(roomId, map);
+  return map;
+}
+
+function persistRoomSyncClocks(roomId: string, map: Map<string, number>): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const obj: Record<string, number> = {};
+      for (const [k, v] of map.entries()) obj[k] = v;
+      window.localStorage.setItem(
+        `${SYNC_CLOCK_STORAGE_PREFIX}${roomId}`,
+        JSON.stringify(obj),
+      );
+    }
+  } catch {
+    // Ignore storage quota / private browsing errors
+  }
+}
+
+export function recordMessageSyncLamport(
+  roomId: string,
+  messageId: string,
+  lamport: number,
+): void {
+  if (!roomId || !messageId || !Number.isFinite(lamport)) return;
+  const map = getRoomSyncClockMap(roomId);
+  const prev = map.get(messageId) ?? 0;
+  if (lamport > prev) {
+    map.set(messageId, lamport);
+    persistRoomSyncClocks(roomId, map);
+  }
+}
+
+export function getMessageSyncLamport(msg: ChatMessage): number {
+  const recorded = getRoomSyncClockMap(msg.roomId).get(msg.id) ?? 0;
+  return Math.max(msg.lamport, recorded);
+}
+
+export function getMaxRoomSyncLamport(
+  roomId: string,
+  messages: ChatMessage[],
+): number {
+  let max = 0;
+  for (const m of messages) {
+    if (m.lamport > max) max = m.lamport;
+  }
+  for (const clock of getRoomSyncClockMap(roomId).values()) {
+    if (clock > max) max = clock;
+  }
+  return max;
+}
+
+function clearRoomSyncClocks(roomId: string): void {
+  roomSyncClocks.delete(roomId);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(`${SYNC_CLOCK_STORAGE_PREFIX}${roomId}`);
+    }
+  } catch {
+    // Ignore
+  }
+}
 
 // Object URL cache for saved media blobs
 const objectUrlCache = new Map<string, string>();
@@ -248,7 +337,7 @@ function mergeReactions(
       for (const peerId of peers) {
         const key = `${existing.id}::${emoji}::${peerId}`;
         const removedAt = removedReactionClocks.get(key);
-        if (removedAt !== undefined && src.lamport <= removedAt) {
+        if (removedAt !== undefined && getMessageSyncLamport(src) <= removedAt) {
           continue;
         }
         let set = merged.get(emoji);
@@ -309,7 +398,16 @@ export function mergeChatMessages(
       ? existing.status
       : incoming.status;
 
-  const maxLamport = Math.max(existing.lamport, incoming.lamport);
+  const creationLamport = Math.min(existing.lamport, incoming.lamport);
+  const syncLamport = Math.max(
+    getMessageSyncLamport(existing),
+    getMessageSyncLamport(incoming),
+  );
+  recordMessageSyncLamport(
+    existing.roomId || incoming.roomId,
+    existing.id,
+    syncLamport,
+  );
   const deletedAt =
     existing.deletedAt || incoming.deletedAt
       ? Math.max(existing.deletedAt ?? 0, incoming.deletedAt ?? 0)
@@ -331,7 +429,10 @@ export function mergeChatMessages(
       if (incoming.text !== undefined && existing.text === undefined) {
         text = incoming.text;
       }
-    } else if (incomingEdit === existingEdit && incoming.lamport > existing.lamport) {
+    } else if (
+      incomingEdit === existingEdit &&
+      getMessageSyncLamport(incoming) > getMessageSyncLamport(existing)
+    ) {
       text = incoming.text;
       editedAt = incoming.editedAt;
     }
@@ -343,7 +444,7 @@ export function mergeChatMessages(
     senderId: existing.senderId || incoming.senderId,
     senderName: incoming.senderName || existing.senderName,
     createdAt: Math.min(existing.createdAt, incoming.createdAt),
-    lamport: maxLamport,
+    lamport: creationLamport,
     kind: existing.kind,
     status: bestStatus,
     text,
@@ -476,6 +577,7 @@ export async function applyChatReaction(
 
   const mutate = (existing?: ChatMessage): ChatMessage | null => {
     if (!existing || existing.deletedAt) return existing ?? null;
+    recordMessageSyncLamport(existing.roomId, existing.id, event.lamport);
     const reactions = cloneReactions(existing.reactions) ?? {};
     const list = new Set(reactions[event.emoji] ?? []);
     if (event.action === 'add') {
@@ -490,7 +592,6 @@ export async function applyChatReaction(
     }
     return {
       ...existing,
-      lamport: Math.max(existing.lamport, event.lamport),
       reactions: Object.keys(reactions).length > 0 ? reactions : undefined,
     };
   };
@@ -518,14 +619,15 @@ export async function applyChatEdit(event: ChatEditEvent): Promise<ChatMessage |
   const mutate = (existing?: ChatMessage): ChatMessage | null => {
     if (!existing || existing.deletedAt) return existing ?? null;
     const prevEdited = existing.editedAt ?? 0;
-    if (event.editedAt < prevEdited && event.lamport <= existing.lamport) {
+    const prevSyncLamport = getMessageSyncLamport(existing);
+    if (event.editedAt < prevEdited && event.lamport <= prevSyncLamport) {
       return existing;
     }
+    recordMessageSyncLamport(existing.roomId, existing.id, event.lamport);
     return {
       ...existing,
       text: event.text,
       editedAt: Math.max(prevEdited, event.editedAt),
-      lamport: Math.max(existing.lamport, event.lamport),
     };
   };
 
@@ -551,13 +653,13 @@ export async function applyChatEdit(event: ChatEditEvent): Promise<ChatMessage |
 export async function applyChatDelete(event: ChatDeleteEvent): Promise<ChatMessage | null> {
   const mutate = (existing?: ChatMessage): ChatMessage | null => {
     if (!existing) return null;
+    recordMessageSyncLamport(existing.roomId, existing.id, event.lamport);
     return {
       ...existing,
       text: undefined,
       media: undefined,
       reactions: undefined,
       deletedAt: Math.max(existing.deletedAt ?? 0, event.deletedAt),
-      lamport: Math.max(existing.lamport, event.lamport),
     };
   };
 
@@ -770,6 +872,7 @@ export async function deleteRoomData(
   if (!options.keepRoomSummary) {
     memRooms.delete(roomCode);
   }
+  clearRoomSyncClocks(roomCode);
 
   const db = await openDb();
   if (!db) return;

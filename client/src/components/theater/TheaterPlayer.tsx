@@ -392,6 +392,9 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
     source?.type === 'dual-sync' && !localPreviewUrl && !remoteStream;
 
   const isLiveWebRtcFeed = useRemoteStream || useLocalStreamPreview;
+  const bridgeOwnsMonitorVolume = Boolean(
+    isHostStreaming && captureModeLabel === 'iPad Canvas+Audio Bridge'
+  );
   const canControl = !hostOnlyControl || isHost;
 
   const activeCues = subtitles.length > 0 ? subtitles : localParsedSub?.cues ?? [];
@@ -459,10 +462,11 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
     async (videoEl: HTMLVideoElement, shouldMutePreview: boolean) => {
       suppressVideoEventsUntilRef.current = performance.now() + 450;
       try {
-        videoEl.muted = shouldMutePreview || effectiveMovieVolume === 0;
+        videoEl.muted =
+          shouldMutePreview || (!bridgeOwnsMonitorVolume && effectiveMovieVolume === 0);
         if (!videoEl.muted) {
           try {
-            videoEl.volume = effectiveMovieVolume;
+            videoEl.volume = bridgeOwnsMonitorVolume ? 1 : effectiveMovieVolume;
           } catch {
             // iOS Safari volume is read-only
           }
@@ -489,7 +493,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
         }
       }
     },
-    [effectiveMovieVolume]
+    [bridgeOwnsMonitorVolume, effectiveMovieVolume]
   );
 
   // Mount & attach <video> source (WebRTC MediaStream OR HLS.js OR Direct/Blob URL)
@@ -623,9 +627,18 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
     const videoEl = mediaVideoRef.current;
     if (!videoEl || isYouTube || isDualSyncAwaitingGuestFile) return;
 
-    // Volume & mute
+    // Volume & mute (when iPad Canvas+Audio Bridge is active, keep <video> unmuted at 1 so peer streamDest receives full audio while localGain scales host speakers)
     if (useLocalStreamPreview) {
       videoEl.muted = true;
+    } else if (bridgeOwnsMonitorVolume) {
+      if (!needsTapToUnmute) {
+        videoEl.muted = false;
+        try {
+          videoEl.volume = 1;
+        } catch {
+          // iPadOS read-only volume
+        }
+      }
     } else if (!needsTapToUnmute) {
       videoEl.muted = effectiveMovieVolume === 0;
       try {
@@ -676,6 +689,7 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
     isYouTube,
     isDualSyncAwaitingGuestFile,
     isLiveWebRtcFeed,
+    bridgeOwnsMonitorVolume,
     useLocalStreamPreview,
     remoteStream,
     localStream,
@@ -925,9 +939,13 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
 
     const videoEl = mediaVideoRef.current;
     if (videoEl) {
-      videoEl.muted = effectiveMovieVolume === 0;
+      videoEl.muted = !bridgeOwnsMonitorVolume && effectiveMovieVolume === 0;
       try {
-        videoEl.volume = effectiveMovieVolume > 0 ? effectiveMovieVolume : 0.85;
+        videoEl.volume = bridgeOwnsMonitorVolume
+          ? 1
+          : effectiveMovieVolume > 0
+            ? effectiveMovieVolume
+            : 0.85;
       } catch {
         // iPadOS read-only volume
       }
@@ -1222,7 +1240,11 @@ export const TheaterPlayer: React.FC<TheaterPlayerProps> = ({
             ref={attachVideoElementRef}
             playsInline
             autoPlay={useRemoteStream || useLocalStreamPreview}
-            muted={useLocalStreamPreview || effectiveMovieVolume === 0 || needsTapToUnmute}
+            muted={
+              useLocalStreamPreview ||
+              needsTapToUnmute ||
+              (!bridgeOwnsMonitorVolume && effectiveMovieVolume === 0)
+            }
             controls={false}
             onClick={() => {
               if (!isMinimized) {

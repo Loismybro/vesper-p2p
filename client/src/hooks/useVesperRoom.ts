@@ -51,12 +51,15 @@ import {
   exportRoomJson,
   getMediaBlob,
   getMediaBlobUrl,
+  getMaxRoomSyncLamport,
+  getMessageSyncLamport,
   getOutbox,
   getRecentRooms,
   getRoomMessages,
   importRoomJson,
   loadLocalProfile,
   queueOutbox,
+  recordMessageSyncLamport,
   saveLocalProfile,
   saveMediaBlob,
   saveMessage,
@@ -228,6 +231,8 @@ export function useVesperRoom(): UseVesperRoomReturn {
   const localPreviewUrlRef = useRef<string | null>(null);
   const localVideoElRef = useRef<HTMLVideoElement | null>(null);
   const videoBridgeRef = useRef<VideoBridgeResult | null>(null);
+  const bridgedSourceIdRef = useRef<string | null>(null);
+  const bridgeReadyCleanupRef = useRef<(() => void) | null>(null);
   const audioElementsRef = useRef<Map<PeerId, HTMLAudioElement>>(new Map());
   const lastExplicitTimeReportRef = useRef(0);
   const pendingRoomActionRef = useRef<{
@@ -361,11 +366,15 @@ export function useVesperRoom(): UseVesperRoomReturn {
       const activeRoom = roomCodeRef.current;
       if (!activeRoom) return;
       const knownIds = messagesRef.current.slice(-500).map((m) => m.id);
+      const knownLatestLamport = Math.max(
+        lamportRef.current,
+        getMaxRoomSyncLamport(activeRoom, messagesRef.current),
+      );
       const hello: ChatSyncHelloEvent = {
         type: 'chat-sync-hello',
         roomId: activeRoom,
         peerId: profileRef.current.peerId,
-        knownLatestLamport: lamportRef.current,
+        knownLatestLamport,
         knownIds,
       };
       if (targetPeerId) {
@@ -593,6 +602,9 @@ export function useVesperRoom(): UseVesperRoomReturn {
 
         case 'chat-reaction': {
           bumpLamport(msg.lamport);
+          if (activeRoom) {
+            recordMessageSyncLamport(activeRoom, msg.messageId, msg.lamport);
+          }
           if (profileRef.current.saveHistoryLocally) {
             const updated = await applyChatReaction(msg);
             if (updated) {
@@ -613,7 +625,6 @@ export function useVesperRoom(): UseVesperRoomReturn {
               else delete nextReactions[msg.emoji];
               return {
                 ...m,
-                lamport: Math.max(m.lamport, msg.lamport),
                 reactions:
                   Object.keys(nextReactions).length > 0 ? nextReactions : undefined,
               };
@@ -624,6 +635,9 @@ export function useVesperRoom(): UseVesperRoomReturn {
 
         case 'chat-edit': {
           bumpLamport(msg.lamport);
+          if (activeRoom) {
+            recordMessageSyncLamport(activeRoom, msg.messageId, msg.lamport);
+          }
           if (profileRef.current.saveHistoryLocally) {
             const updated = await applyChatEdit(msg);
             if (updated) {
@@ -640,7 +654,6 @@ export function useVesperRoom(): UseVesperRoomReturn {
                     ...m,
                     text: msg.text,
                     editedAt: Math.max(m.editedAt ?? 0, msg.editedAt),
-                    lamport: Math.max(m.lamport, msg.lamport),
                   }
                 : m,
             ),
@@ -650,6 +663,9 @@ export function useVesperRoom(): UseVesperRoomReturn {
 
         case 'chat-delete': {
           bumpLamport(msg.lamport);
+          if (activeRoom) {
+            recordMessageSyncLamport(activeRoom, msg.messageId, msg.lamport);
+          }
           if (profileRef.current.saveHistoryLocally) {
             const updated = await applyChatDelete(msg);
             if (updated) {
@@ -668,7 +684,6 @@ export function useVesperRoom(): UseVesperRoomReturn {
                     media: undefined,
                     reactions: undefined,
                     deletedAt: Math.max(m.deletedAt ?? 0, msg.deletedAt),
-                    lamport: Math.max(m.lamport, msg.lamport),
                   }
                 : m,
             ),
@@ -685,7 +700,9 @@ export function useVesperRoom(): UseVesperRoomReturn {
             : messagesRef.current;
 
           const diff = sourceMsgs.filter(
-            (m) => !knownSet.has(m.id) || m.lamport > msg.knownLatestLamport,
+            (m) =>
+              !knownSet.has(m.id) ||
+              getMessageSyncLamport(m) > msg.knownLatestLamport,
           );
 
           for (let i = 0; i < diff.length; i += 40) {
@@ -1095,11 +1112,10 @@ export function useVesperRoom(): UseVesperRoomReturn {
         // Load saved IndexedDB messages for this room
         (async () => {
           const savedMsgs = await getRoomMessages(welcome.roomCode);
-          let maxLamp = lamportRef.current;
-          for (const m of savedMsgs) {
-            if (m.lamport > maxLamp) maxLamp = m.lamport;
-          }
-          lamportRef.current = maxLamp;
+          lamportRef.current = Math.max(
+            lamportRef.current,
+            getMaxRoomSyncLamport(welcome.roomCode, savedMsgs),
+          );
           setMessages(savedMsgs);
           await hydrateMessageMediaUrls(savedMsgs);
 
@@ -1422,20 +1438,34 @@ export function useVesperRoom(): UseVesperRoomReturn {
     [signaling],
   );
 
+  const cleanupLocalTheaterCapture = useCallback(
+    (clearWebrtcStream: boolean) => {
+      if (bridgeReadyCleanupRef.current) {
+        bridgeReadyCleanupRef.current();
+        bridgeReadyCleanupRef.current = null;
+      }
+      if (videoBridgeRef.current) {
+        videoBridgeRef.current.dispose();
+        videoBridgeRef.current = null;
+      }
+      bridgedSourceIdRef.current = null;
+      if (screenStopRef.current) {
+        screenStopRef.current();
+        screenStopRef.current = null;
+      }
+      if (localPreviewUrlRef.current) {
+        URL.revokeObjectURL(localPreviewUrlRef.current);
+        localPreviewUrlRef.current = null;
+      }
+      if (clearWebrtcStream) {
+        webrtc.setTheaterStream(null);
+      }
+    },
+    [webrtc],
+  );
+
   const stopTheater = useCallback(() => {
-    if (videoBridgeRef.current) {
-      videoBridgeRef.current.dispose();
-      videoBridgeRef.current = null;
-    }
-    if (screenStopRef.current) {
-      screenStopRef.current();
-      screenStopRef.current = null;
-    }
-    if (localPreviewUrlRef.current) {
-      URL.revokeObjectURL(localPreviewUrlRef.current);
-      localPreviewUrlRef.current = null;
-    }
-    webrtc.setTheaterStream(null);
+    cleanupLocalTheaterCapture(true);
     theaterSeqRef.current += 1;
     if (webrtc.hasConnectedPeer()) {
       const evt: TheaterSourceEvent = {
@@ -1450,7 +1480,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
       ...INITIAL_THEATER_STATE,
       movieVolume: prev.movieVolume,
     }));
-  }, [webrtc]);
+  }, [cleanupLocalTheaterCapture, webrtc]);
 
   const leaveVc = useCallback(() => {
     webrtc.leaveVc();
@@ -1713,6 +1743,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
         editedAt: Date.now(),
         lamport: nextLamport(),
       };
+      recordMessageSyncLamport(activeRoom, messageId, event.lamport);
 
       if (profileRef.current.saveHistoryLocally) {
         const updated = await applyChatEdit(event);
@@ -1729,7 +1760,6 @@ export function useVesperRoom(): UseVesperRoomReturn {
                   ...m,
                   text: trimmed,
                   editedAt: event.editedAt,
-                  lamport: event.lamport,
                 }
               : m,
           ),
@@ -1754,6 +1784,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
         lamport: nextLamport(),
         deleteForEveryone,
       };
+      recordMessageSyncLamport(activeRoom, messageId, event.lamport);
 
       if (profileRef.current.saveHistoryLocally) {
         const updated = await applyChatDelete(event);
@@ -1772,7 +1803,6 @@ export function useVesperRoom(): UseVesperRoomReturn {
                   media: undefined,
                   reactions: undefined,
                   deletedAt: event.deletedAt,
-                  lamport: event.lamport,
                 }
               : m,
           ),
@@ -1807,6 +1837,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
         lamport: nextLamport(),
         timestamp: Date.now(),
       };
+      recordMessageSyncLamport(activeRoom, messageId, event.lamport);
 
       if (profileRef.current.saveHistoryLocally) {
         const updated = await applyChatReaction(event);
@@ -1827,7 +1858,6 @@ export function useVesperRoom(): UseVesperRoomReturn {
             else delete nextReactions[emoji];
             return {
               ...m,
-              lamport: Math.max(m.lamport, event.lamport),
               reactions:
                 Object.keys(nextReactions).length > 0 ? nextReactions : undefined,
             };
@@ -2053,38 +2083,67 @@ export function useVesperRoom(): UseVesperRoomReturn {
   // Theater WatchParty & iPad/VLC Capture Actions
   // -------------------------------------------------------------------------
 
-  const attachLocalTheaterVideo = useCallback(
+  const ensureLocalTheaterBridge = useCallback(
     (videoEl: HTMLVideoElement | null) => {
-      if (localVideoElRef.current === videoEl) return;
-      localVideoElRef.current = videoEl;
+      if (bridgeReadyCleanupRef.current) {
+        bridgeReadyCleanupRef.current();
+        bridgeReadyCleanupRef.current = null;
+      }
+
+      const cur = theaterRef.current;
+      if (
+        !videoEl ||
+        !cur.active ||
+        !cur.isHostStreaming ||
+        cur.source?.type !== 'local-file'
+      ) {
+        if (videoBridgeRef.current) {
+          videoBridgeRef.current.dispose();
+          videoBridgeRef.current = null;
+          bridgedSourceIdRef.current = null;
+        }
+        return;
+      }
+
+      const targetSourceId = cur.source.id;
+      if (videoBridgeRef.current && bridgedSourceIdRef.current === targetSourceId) {
+        return;
+      }
 
       if (videoBridgeRef.current) {
         videoBridgeRef.current.dispose();
         videoBridgeRef.current = null;
-      }
-
-      if (!videoEl) return;
-
-      const cur = theaterRef.current;
-      if (
-        !cur.active ||
-        !cur.isHostStreaming ||
-        !cur.source ||
-        cur.source.type === 'screen' ||
-        cur.source.type === 'youtube' ||
-        cur.source.type === 'dual-sync'
-      ) {
-        return;
+        bridgedSourceIdRef.current = null;
       }
 
       const setupBridge = () => {
         if (localVideoElRef.current !== videoEl) return;
         const latest = theaterRef.current;
-        if (!latest.active || !latest.isHostStreaming || !latest.source) return;
+        if (
+          !latest.active ||
+          !latest.isHostStreaming ||
+          latest.source?.type !== 'local-file'
+        ) {
+          return;
+        }
+        if (
+          videoBridgeRef.current &&
+          bridgedSourceIdRef.current === latest.source.id
+        ) {
+          return;
+        }
+        if (
+          latest.localPreviewUrl &&
+          videoEl.src !== latest.localPreviewUrl &&
+          videoEl.currentSrc !== latest.localPreviewUrl
+        ) {
+          return;
+        }
 
         try {
           const bridge = createVideoElementBridge(videoEl);
           videoBridgeRef.current = bridge;
+          bridgedSourceIdRef.current = latest.source.id;
           bridge.setMonitorVolume(latest.movieVolume);
           webrtc.setTheaterStream(bridge.stream);
           setTheater((prev) => ({
@@ -2114,20 +2173,79 @@ export function useVesperRoom(): UseVesperRoomReturn {
         }
       };
 
-      if (videoEl.readyState >= 1) {
+      const expectedUrl = cur.localPreviewUrl;
+      const srcMatches =
+        !expectedUrl ||
+        videoEl.src === expectedUrl ||
+        videoEl.currentSrc === expectedUrl;
+
+      if (videoEl.readyState >= 1 && srcMatches) {
         setupBridge();
-      } else {
-        const onReady = () => {
-          videoEl.removeEventListener('loadedmetadata', onReady);
-          videoEl.removeEventListener('canplay', onReady);
-          setupBridge();
-        };
-        videoEl.addEventListener('loadedmetadata', onReady);
-        videoEl.addEventListener('canplay', onReady);
+        return;
       }
+
+      const onReady = () => {
+        const latestUrl = theaterRef.current.localPreviewUrl;
+        if (
+          latestUrl &&
+          videoEl.src !== latestUrl &&
+          videoEl.currentSrc !== latestUrl
+        ) {
+          return;
+        }
+        cleanupListeners();
+        setupBridge();
+      };
+      const cleanupListeners = () => {
+        videoEl.removeEventListener('loadedmetadata', onReady);
+        videoEl.removeEventListener('canplay', onReady);
+      };
+      videoEl.addEventListener('loadedmetadata', onReady);
+      videoEl.addEventListener('canplay', onReady);
+      bridgeReadyCleanupRef.current = cleanupListeners;
     },
     [pushToast, webrtc],
   );
+
+  const attachLocalTheaterVideo = useCallback(
+    (videoEl: HTMLVideoElement | null) => {
+      if (localVideoElRef.current === videoEl) {
+        if (videoEl) {
+          ensureLocalTheaterBridge(videoEl);
+        }
+        return;
+      }
+      localVideoElRef.current = videoEl;
+      if (!videoEl) {
+        if (bridgeReadyCleanupRef.current) {
+          bridgeReadyCleanupRef.current();
+          bridgeReadyCleanupRef.current = null;
+        }
+        if (videoBridgeRef.current) {
+          videoBridgeRef.current.dispose();
+          videoBridgeRef.current = null;
+          bridgedSourceIdRef.current = null;
+        }
+        return;
+      }
+      ensureLocalTheaterBridge(videoEl);
+    },
+    [ensureLocalTheaterBridge],
+  );
+
+  // Re-attach local capture bridge when switching local video files without unmounting <video>
+  useEffect(() => {
+    if (localVideoElRef.current) {
+      ensureLocalTheaterBridge(localVideoElRef.current);
+    }
+  }, [
+    ensureLocalTheaterBridge,
+    theater.active,
+    theater.isHostStreaming,
+    theater.localPreviewUrl,
+    theater.source?.id,
+    theater.source?.type,
+  ]);
 
   const publishTheaterSource = useCallback(
     (
@@ -2199,7 +2317,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
   const startScreenShareStream = useCallback(
     async (title = 'Screen Share') => {
       await unlockSafariAudioContext();
-      stopTheater();
+      cleanupLocalTheaterCapture(false);
       const captured = await startScreenShare();
       screenStopRef.current = captured.stop;
 
@@ -2230,7 +2348,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
         captured.stream,
       );
     },
-    [publishTheaterSource, stopTheater, webrtc],
+    [cleanupLocalTheaterCapture, publishTheaterSource, stopTheater, webrtc],
   );
 
   const startLocalFileStream = useCallback(
@@ -2244,7 +2362,8 @@ export function useVesperRoom(): UseVesperRoomReturn {
       },
     ) => {
       await unlockSafariAudioContext();
-      stopTheater();
+      const isDualSync = Boolean(options?.dualSync);
+      cleanupLocalTheaterCapture(isDualSync);
 
       let parsedSub: { track: SubtitleTrackMeta; cues: SubtitleCue[] } | null = null;
       if (options?.subtitleFile) {
@@ -2259,7 +2378,6 @@ export function useVesperRoom(): UseVesperRoomReturn {
       const objectUrl = URL.createObjectURL(file);
       localPreviewUrlRef.current = objectUrl;
 
-      const isDualSync = Boolean(options?.dualSync);
       const source: StreamSource = {
         id: makeId('src'),
         type: isDualSync ? 'dual-sync' : 'local-file',
@@ -2281,7 +2399,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
         parsedSub?.cues ?? [],
       );
     },
-    [publishTheaterSource, stopTheater],
+    [cleanupLocalTheaterCapture, publishTheaterSource],
   );
 
   const startUrlStream = useCallback(
@@ -2302,7 +2420,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
         throw new Error(errMsg);
       }
 
-      stopTheater();
+      cleanupLocalTheaterCapture(true);
 
       const useProxy = Boolean(options?.useProxy);
       const playbackUrl =
@@ -2350,7 +2468,7 @@ export function useVesperRoom(): UseVesperRoomReturn {
         options?.subtitleCues ?? [],
       );
     },
-    [publishTheaterSource, stopTheater],
+    [cleanupLocalTheaterCapture, publishTheaterSource],
   );
 
   const remuxVideoFile = useCallback(
@@ -2605,10 +2723,15 @@ export function useVesperRoom(): UseVesperRoomReturn {
       if (voiceRecorderRef.current?.isRecording()) {
         voiceRecorderRef.current.cancel();
       }
+      if (bridgeReadyCleanupRef.current) {
+        bridgeReadyCleanupRef.current();
+        bridgeReadyCleanupRef.current = null;
+      }
       if (videoBridgeRef.current) {
         videoBridgeRef.current.dispose();
         videoBridgeRef.current = null;
       }
+      bridgedSourceIdRef.current = null;
       if (screenStopRef.current) {
         screenStopRef.current();
         screenStopRef.current = null;

@@ -1,14 +1,14 @@
 # Vesper — P2P Chat & Watch Party
 
-Vesper is a sleek, **zero-login** peer-to-peer chat, voice/video calling, file-transfer, and synchronized Watch Party application built with WebRTC, React, TypeScript, and a lightweight Node.js WebSocket signaling server.
+Vesper is a sleek, **zero sign-in/login** peer-to-peer texting, voice message sharing, audio-only live voice chat (VC) — zero video calling — file-transfer, and **iPad/VLC watch-together cinema** application built with WebRTC, React, TypeScript, and a lightweight Node.js WebSocket signaling server.
 
 ## Features
 
-- **No Sign-In, No Accounts**: Join instantly with just a local nickname and a 6-character room code or invite link. Zero authentication or server-side message database.
+- **Zero Sign-In / No Accounts**: Join instantly with just a local nickname and a 6-character room code or invite link. Zero authentication or server-side message database.
 - **Reliable Local-First Message Sync**: Chat history is saved accurately on-device across reloads and reconciled automatically across reconnects using Lamport clocks (`chat-sync-hello` / `chat-sync-batch`).
-- **Rich P2P Chat**: Text messages, inline image & file chunked transfers, voice notes, typing indicators, delivery/read receipts, emoji reactions, edits, deletes, and replies.
-- **Voice & Video Calls**: Adaptive WebRTC audio/video calls with mute, camera toggle, and live speaking/audio state.
-- **Theater Watch Party**: Synchronized playback across multiple source types:
+- **Rich P2P Chat & Voice Messaging**: Text messages, inline image & file chunked transfers, voice notes with waveform preview, typing indicators, delivery/read receipts, emoji reactions, edits, deletes, and replies.
+- **Audio-Only Live Voice Chat (VC)**: Low-latency WebRTC voice chat with mute, deafen, Spacebar push-to-talk, independent Friend VC volume control, and live speaking indicators — zero video calling.
+- **iPad/VLC Watch-Together Cinema**: Synchronized playback across multiple source types:
   - `screen`: Live screen/tab/window capture stream
   - `local-file`: Direct P2P file streaming (plus optional lazy FFmpeg WASM MKV-to-MP4 rescue in browser)
   - `url`: Direct HTTP/HTTPS MP4/WebM stream URLs
