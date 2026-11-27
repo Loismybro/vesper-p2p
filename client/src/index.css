@@ -1,0 +1,166 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-obsidian-950: #07080d;
+  --color-obsidian-900: #0c0e16;
+  --color-obsidian-800: #131624;
+  --color-obsidian-700: #1c2033;
+
+  --color-vesper-violet: #8b5cf6;
+  --color-vesper-violet-bright: #a78bfa;
+  --color-vesper-cyan: #22d3ee;
+  --color-vesper-cyan-soft: #67e8f9;
+}
+
+:root {
+  color-scheme: dark;
+
+  --vesper-bg-obsidian: #07080d;
+  --vesper-bg-surface: #0e1019;
+  --vesper-bg-elevated: #151826;
+  --vesper-bg-glass: rgba(15, 18, 30, 0.68);
+  --vesper-bg-glass-strong: rgba(11, 13, 22, 0.86);
+
+  --vesper-border-subtle: rgba(255, 255, 255, 0.08);
+  --vesper-border-strong: rgba(255, 255, 255, 0.14);
+  --vesper-border-glow: rgba(139, 92, 246, 0.4);
+
+  --vesper-text-primary: #f4f5fb;
+  --vesper-text-secondary: #a1a8c5;
+  --vesper-text-muted: #68708f;
+
+  --vesper-violet: #8b5cf6;
+  --vesper-violet-bright: #a78bfa;
+  --vesper-cyan: #22d3ee;
+  --vesper-emerald: #10b981;
+  --vesper-amber: #f59e0b;
+  --vesper-rose: #f43f5e;
+
+  --vesper-safe-top: env(safe-area-inset-top, 0px);
+  --vesper-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --vesper-safe-left: env(safe-area-inset-left, 0px);
+  --vesper-safe-right: env(safe-area-inset-right, 0px);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100dvh;
+    background-color: var(--vesper-bg-obsidian);
+    color: var(--vesper-text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Custom midnight scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(139, 92, 246, 0.28) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(161, 168, 197, 0.18);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.45);
+}
+
+/* Glassmorphism & neon surface helpers */
+.vesper-glass {
+  background: var(--vesper-bg-glass);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid var(--vesper-border-subtle);
+}
+
+.vesper-glass-strong {
+  background: var(--vesper-bg-glass-strong);
+  backdrop-filter: blur(26px) saturate(170%);
+  -webkit-backdrop-filter: blur(26px) saturate(170%);
+  border: 1px solid var(--vesper-border-strong);
+}
+
+.vesper-glow-ring {
+  box-shadow:
+    0 0 0 1px rgba(139, 92, 246, 0.25),
+    0 12px 40px -12px rgba(139, 92, 246, 0.35),
+    0 4px 20px -8px rgba(34, 211, 238, 0.2);
+}
+
+.vesper-text-gradient {
+  background: linear-gradient(135deg, #f4f5fb 0%, #c4b5fd 45%, #22d3ee 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.vesper-safe-area {
+  padding-top: var(--vesper-safe-top);
+  padding-bottom: var(--vesper-safe-bottom);
+  padding-left: var(--vesper-safe-left);
+  padding-right: var(--vesper-safe-right);
+}
+
+/* Subtle pulse / shimmer animations available for React Bits & HUD elements */
+@keyframes vesper-pulse-glow {
+  0%,
+  100% {
+    opacity: 0.65;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes vesper-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.animate-vesper-pulse {
+  animation: vesper-pulse-glow 2.4s ease-in-out infinite;
+}
+
+.animate-vesper-shimmer {
+  background-size: 200% 100%;
+  animation: vesper-shimmer 4s linear infinite;
+}
